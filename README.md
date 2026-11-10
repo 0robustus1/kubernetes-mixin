@@ -324,6 +324,37 @@ Each rule module validates the labels for its own rules, so the full mixin accep
 - The Windows node memory utilisation ratio keeps its global `scalar(sum(...))` denominator, because the expression has no `by(...)` or `on(...)` clause to extend.
 - The bundled dashboards do not support `additionalGrouping.recordingRules`. Dashboard generation is not blocked, but arbitrary dimensions require corresponding Grafana variables and selectors. Without those customizations, two tenants exposing the same cluster, namespace, and pod identity can produce multiple right-hand series for dashboard joins that match only those standard labels. Deployments that need grouped dashboards must provide customized dashboards that select and match every additional dimension.
 
+## Additional selectors
+
+`additionalSelectors` adds label matchers, such as a tenant, to the raw metrics that the recording and alerting rules query. Configure the matchers separately for the two kinds of rules. Each entry is an object with a `label`, a `matcher` and a `value`:
+
+```jsonnet
+    additionalSelectors+: {
+      recordingRules: [
+        { label: 'tenant', matcher: '=', value: 'team-a' },
+      ],
+      alertingRules: [
+        { label: 'tenant', matcher: '=', value: 'team-a' },
+      ],
+    },
+```
+
+The `matcher` is one of `=`, `!=`, `=~` and `!~`. The `value` is a string. With the example above, a selector such as `kube_pod_status_phase{job="kube-state-metrics"}` becomes `kube_pod_status_phase{job="kube-state-metrics",tenant="team-a"}`. Without additional selectors, the rendered rules are unchanged.
+
+### Which selectors are extended
+
+The mixin appends the matchers to every selector of a raw metric in the rules. This includes the exporter selectors, such as `cadvisorSelector` and `kubeStateMetricsSelector`, the metrics that have no exporter selector, the `absent()` alerts, and the `kube_pod_labels` join of a label-enrichment wrapper.
+
+References to the mixin's own recording rules do not receive the matchers, because the rules that produce those series already filter the raw metrics. The bundled dashboards do not apply `additionalSelectors` either.
+
+### Validation
+
+Rendering fails when `additionalSelectors` is not an object or one of its lists is not a list, when an entry is not an object with exactly the fields `label`, `matcher` and `value`, when the label is not a valid Prometheus label name or is a reserved label name starting with `__`, such as `__name__`, when the matcher is not supported, or when the value is not a string.
+
+The `alertingRules` selectors must not be on a label that the `*_join_labels` configuration adds to alerts, such as `label_team` in `pods_join_labels: ['label_team']`. Only the `kube_<kind>_labels` metric carries such a label. A selector that needs the label, such as `=` or `=~`, would filter out every raw series and the alerts could never fire, while one that also matches series without the label, such as `!=` or `!~`, would only filter the `kube_<kind>_labels` join of the enriched kinds. Rendering fails instead, for the join labels of every kind, because the selectors apply to all alerts. The `recordingRules` selectors are not restricted, because the recording rules do not join these labels.
+
+The alerts that read recording rules, such as `KubeAPIErrorBudgetBurn`, `KubeletPlegDurationHigh` and the CPU and memory overcommit alerts, cannot filter the raw metrics behind those rules. Rendering fails when `alertingRules` contains an entry that `recordingRules` does not contain.
+
 ## Native histograms
 
 Set `nativeHistograms: true` in `_config` to switch `histogram_quantile` rules, alerts, and dashboard queries (along with companion rate queries) to Prometheus native histograms instead of classic `_bucket` and `_count` series. This option requires Prometheus v3.8.0+ with `scrape_native_histograms: true`.
