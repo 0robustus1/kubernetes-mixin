@@ -49,6 +49,7 @@
 
     // List of labels to join for different type of metrics
     // Only works if your environment has the labels kube_%s_labels (e.g. kube_pod_labels) available.
+    // The labels cannot be used in `additionalSelectors.alertingRules`, because only those metrics carry them.
     common_join_labels: [],
     pods_join_labels: $._config.common_join_labels,
     statefulsets_join_labels: $._config.common_join_labels,
@@ -188,6 +189,21 @@
       // Generation fails when a configured label is removed by a `without` aggregation.
       // Recording-backed alerts also require the label in `recordingRules`.
       // Resource overcommit alerts apply these groups only when `showMultiCluster` is enabled.
+      alertingRules: [],
+    },
+
+    // Additional selectors for the raw metrics queried by rules. Each entry has three fields,
+    // for example { label: 'tenant', matcher: '=~', value: 'team-.*' }. The matcher is one of
+    // `=`, `!=`, `=~` and `!~`.
+    additionalSelectors: {
+      // Matchers added to the selectors of raw metrics in recordingRules. References to other
+      // recording rules do not receive them, because those series are derived from the filtered
+      // raw metrics.
+      recordingRules: [],
+
+      // Matchers added to the selectors of raw metrics in alertingRules. Alerts that read
+      // recording rules require the same selectors in `recordingRules`. They must not be on
+      // labels that the `*_join_labels` settings add to alerts.
       alertingRules: [],
     },
   },

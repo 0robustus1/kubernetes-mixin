@@ -45,20 +45,22 @@ local failOnConflicts(labels, conflicts, message) =
   then error '%s: %s' % [message, std.join(', ', unique(conflicts))]
   else labels;
 
-local validateGroupingLabels(labels, groupingConfig) =
+local validLabelName(label) =
   local isLetter(char) =
     (char >= 'a' && char <= 'z') ||
     (char >= 'A' && char <= 'Z');
   local isDigit(char) = char >= '0' && char <= '9';
-  local validLabelName(label) =
-    local chars = std.stringChars(label);
-    std.length(chars) > 0 &&
-    (isLetter(chars[0]) || chars[0] == '_') &&
-    std.all([isLetter(char) || isDigit(char) || char == '_' for char in chars]);
-  local reservedLabelName(label) =
-    local chars = std.stringChars(label);
-    std.length(chars) > 2 &&
-    (chars[0] == '_') && (chars[1] == '_');
+  local chars = std.stringChars(label);
+  std.length(chars) > 0 &&
+  (isLetter(chars[0]) || chars[0] == '_') &&
+  std.all([isLetter(char) || isDigit(char) || char == '_' for char in chars]);
+
+local reservedLabelName(label) =
+  local chars = std.stringChars(label);
+  std.length(chars) > 2 &&
+  (chars[0] == '_') && (chars[1] == '_');
+
+local validateGroupingLabels(labels, groupingConfig) =
   [
     if std.type(label) != 'string'
     then error '%s must contain only Prometheus label name strings, got %s' % [groupingConfig, std.type(label)]
@@ -69,6 +71,66 @@ local validateGroupingLabels(labels, groupingConfig) =
     else label
     for label in labels
   ];
+
+// The configured selectors of one kind, which are empty when the configuration does not define
+// them, for example after overriding additionalSelectors without `+`. Fails when the configuration
+// is not an object of lists.
+local configuredSelectors(config, kind) =
+  local additionalSelectors = std.get(config, 'additionalSelectors', {});
+  local selectors =
+    if std.type(additionalSelectors) != 'object'
+    then error 'additionalSelectors must be an object, got %s' % std.type(additionalSelectors)
+    else std.get(additionalSelectors, kind, []);
+  if std.type(selectors) != 'array'
+  then error 'additionalSelectors.%s must be an array of selector objects, got %s' % [kind, std.type(selectors)]
+  else selectors;
+
+local selectorMatchers = ['=', '!=', '=~', '!~'];
+
+// The configuration fields that hold the selector of one exporter or component.
+local exporterSelectorKeys = [
+  'cadvisorSelector',
+  'kubeletSelector',
+  'kubeStateMetricsSelector',
+  'nodeExporterSelector',
+  'kubeSchedulerSelector',
+  'kubeControllerManagerSelector',
+  'kubeApiserverSelector',
+  'kubeProxySelector',
+  'windowsExporterSelector',
+];
+
+local validateSelectors(selectors, selectorConfig) =
+  [
+    if std.type(selector) != 'object' || std.objectFields(selector) != ['label', 'matcher', 'value']
+    then error '%s must contain only objects with the fields label, matcher and value, got %s' % [selectorConfig, std.manifestJsonMinified(selector)]
+    else if std.type(selector.label) != 'string' || !validLabelName(selector.label)
+    then error '%s contains an invalid Prometheus label name: %s' % [selectorConfig, std.manifestJsonMinified(selector.label)]
+    else if reservedLabelName(selector.label)
+    then error '%s contains a reserved Prometheus label name that should not be used for selecting: %s' % [selectorConfig, selector.label]
+    else if !std.member(selectorMatchers, selector.matcher)
+    then error '%s contains an unsupported matcher for label %s, expected one of =, !=, =~ or !~: %s' % [selectorConfig, selector.label, std.manifestJsonMinified(selector.matcher)]
+    else if std.type(selector.value) != 'string'
+    then error '%s must contain string values, got %s for label %s' % [selectorConfig, std.type(selector.value), selector.label]
+    else selector
+    for selector in selectors
+  ];
+
+// The kinds of resource that wrap_rule_for_labels enriches with the labels of kube_<kind>_labels,
+// as detected by ruleKind.
+local enrichedKinds = ['pod', 'statefulset', 'deployment', 'daemonset', 'horizontalpodautoscaler', 'job'];
+
+// Fails when a selector is on a label that label enrichment adds to alerts. Only kube_<kind>_labels
+// carries such a label, so selecting the raw metrics on it would filter out every series.
+local rejectEnrichmentSelectors(selectors, enrichmentLabels, selectorConfig) =
+  failOnConflicts(
+    selectors,
+    [selector.label for selector in selectors if std.member(enrichmentLabels, selector.label)],
+    '%s contains labels that the *_join_labels configuration adds to alerts from kube_<kind>_labels, which the raw metrics do not carry' % selectorConfig
+  );
+
+local renderSelector(selector) =
+  '%s%s%s' % [selector.label, selector.matcher, std.escapeStringJson(selector.value)];
 
 local rejectGroupingLabels(labels, rejectedLabels, context, groupingConfig) =
   failOnConflicts(
@@ -85,7 +147,8 @@ local rejectLabelsExcludedByWithout(labels, excludedLabels, context, groupingCon
   );
 
 // The kind of resource a rule is enriched for: the hidden `kind` field of the rule when present,
-// otherwise detected from the alert name.
+// otherwise detected from the alert name. The kinds it returns are listed in enrichedKinds, which
+// has to be kept in sync.
 local ruleKind(rule) =
   if 'kind' in rule then rule.kind
   // Handle Alerts
@@ -151,6 +214,57 @@ local requireAlertGroupingInRecordingRules(labels, recordingLabels, context) =
           withoutLabels(labels, inherentlyRecordedLabels),
           configuredGroupingLabels(config, 'recordingRules'),
           alertContext
+        ),
+    },
+
+  // Validates the configured additional selectors of one kind ('recordingRules' or
+  // 'alertingRules'). Selectors of alertingRules must not be on labels that the *_join_labels
+  // configuration adds to alerts. Returns the validated entries, the rendered matchers as one string,
+  // apply(), which adds the matchers to the exporter selectors of a configuration and provides
+  // prefixedAdditionalSelector and additionalSelectorBraces for metrics that have no exporter
+  // selector, and requireRecorded() for alerts that read recording rules.
+  selectors(config, kind)::
+    local name = 'additionalSelectors.' + kind;
+    // Recording rules do not join the enrichment labels, so only alerts are restricted.
+    local enrichmentLabels =
+      if kind == 'alertingRules'
+      then unique(std.flattenArrays([self.enrichmentLabels(config, enrichedKind) for enrichedKind in enrichedKinds]))
+      else [];
+    // Identical entries, such as one configured through two overrides, render only once.
+    local entries = unique(rejectEnrichmentSelectors(
+      validateSelectors(configuredSelectors(config, kind), name),
+      enrichmentLabels,
+      name
+    ));
+    local rendered = [renderSelector(selector) for selector in entries];
+    local matchers = std.join(',', rendered);
+    local extend(base) =
+      if matchers == '' then base
+      else if base == '' then matchers
+      else base + ',' + matchers;
+    {
+      entries: entries,
+      matchers: matchers,
+      apply(c)::
+        c {
+          prefixedAdditionalSelector: if matchers == '' then '' else matchers + ',',
+          additionalSelectorBraces: if matchers == '' then '' else '{' + matchers + '}',
+        } + {
+          [key]: extend(c[key])
+          for key in exporterSelectorKeys
+          if std.objectHasAll(c, key)
+        },
+      // Alerts that read recording rules cannot filter the raw metrics behind them, so the
+      // selectors have to be applied by the recording rules as well.
+      requireRecorded(alertContext)::
+        local recorded = [
+          renderSelector(selector)
+          for selector in validateSelectors(configuredSelectors(config, 'recordingRules'), 'additionalSelectors.recordingRules')
+        ];
+        failOnConflicts(
+          rendered,
+          [selector for selector in rendered if !std.member(recorded, selector)],
+          'additionalSelectors.alertingRules selectors used by recording-backed alerts must also be configured in additionalSelectors.recordingRules for %s' % alertContext
         ),
     },
 
