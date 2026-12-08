@@ -80,6 +80,17 @@ func TestStaticLabelsFailures(t *testing.T) {
 			staticAlerting + " contains labels that the *_join_labels configuration copies onto alerts from kube_<kind>_labels: label_team",
 		},
 		{
+			"pod join label",
+			`pods_join_labels: ['label_team'], additionalStaticLabels+: { alertingRules: { label_team: 'a' } }`,
+			staticAlerting + " contains labels that the *_join_labels configuration copies onto alerts from kube_<kind>_labels: label_team",
+		},
+		{
+			"job join label",
+			`jobs_join_labels: ['label_team'], additionalStaticLabels+: { alertingRules: { label_team: 'a' } }`,
+			staticAlerting + " contains labels that the *_join_labels configuration copies onto alerts from kube_<kind>_labels: label_team",
+		},
+		{"unknown kind", `additionalStaticLabels+: { recordingrules: { tenant: 'a' } }`, "additionalStaticLabels contains unknown kinds of rules, expected recordingRules or alertingRules: recordingrules"},
+		{
 			"recording label is set by a recording rule",
 			`additionalStaticLabels+: { recordingRules: { verb: 'read' } }`,
 			staticRecording + " contains labels that the recording rule ",
@@ -241,5 +252,41 @@ func TestStaticLabelsWithWindowsInEitherOrder(t *testing.T) {
 				t.Errorf("%s: rule %s lacks the static label: %v", imports, rule.name(), rule.Labels)
 			}
 		}
+	}
+}
+
+// Invalid configurations fail as soon as a rule is used, even by consumers that read only its name or
+// expression and never its labels.
+func TestStaticLabelsFailWhenOnlyRuleNamesAreRead(t *testing.T) {
+	tests := []struct {
+		name   string
+		config string
+		want   string
+	}{
+		{"number value", `additionalStaticLabels+: { recordingRules: { tenant: 1 } }`, staticRecording + ".tenant must be a string label value"},
+		{"empty value", `additionalStaticLabels+: { recordingRules: { tenant: '' } }`, staticRecording + ".tenant must not be empty"},
+		{
+			"grouped label",
+			`additionalGrouping+: { recordingRules: ['tenant'] }, additionalStaticLabels+: { recordingRules: { tenant: 'a' } }`,
+			staticRecording + " contains labels that are also configured in additionalGrouping.recordingRules",
+		},
+		{"rule label", `additionalStaticLabels+: { recordingRules: { verb: 'read' } }`, staticRecording + " contains labels that the recording rule "},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, expr := range []string{
+				`[rule.record for group in mixin.prometheusRules.groups for rule in group.rules]`,
+				`[rule.expr for group in mixin.prometheusRules.groups for rule in group.rules]`,
+			} {
+				_, err := renderStatic(t, tc.config, expr)
+				if err == nil {
+					t.Fatalf("expected %q to fail with %q", expr, tc.want)
+				}
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("expected error containing %q, got:\n%s", tc.want, err)
+				}
+			}
+		})
 	}
 }

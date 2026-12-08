@@ -43,6 +43,7 @@ func TestRuleGroupNameSuffixesFailures(t *testing.T) {
 		want   string
 	}{
 		{"configuration is not an object", `ruleGroupNameSuffixes: '-a'`, "ruleGroupNameSuffixes must be an object, got string"},
+		{"unknown kind", `ruleGroupNameSuffixes+: { alertRules: '-a' }`, "ruleGroupNameSuffixes contains unknown kinds of rules, expected recordingRules or alertingRules: alertRules"},
 		{"recording suffix is a number", `ruleGroupNameSuffixes+: { recordingRules: 1 }`, "ruleGroupNameSuffixes.recordingRules must be a string, got number"},
 		{"alerting suffix is an array", `ruleGroupNameSuffixes+: { alertingRules: ['-a'] }`, "ruleGroupNameSuffixes.alertingRules must be a string, got array"},
 	}

@@ -34,6 +34,7 @@ ADDITIONAL_GROUPING_RULES=tmp/additional-grouping-rules.yaml
 ADDITIONAL_GROUPING_ALERTS=tmp/additional-grouping-alerts.yaml
 STATIC_LABELS_RULES=tmp/static-labels-rules.yaml
 STATIC_LABELS_ALERTS=tmp/static-labels-alerts.yaml
+STATIC_LABELS_PRECEDENCE_ALERTS=tmp/static-labels-precedence-alerts.yaml
 TOOLING=$(JB_BIN) $(JSONNETLINT_BIN) $(JSONNET_BIN) $(JSONNETFMT_BIN) $(PROMTOOL_BIN) $(MARKDOWNFMT_BIN) $(VALE_BIN) $(PINT_BIN)
 NPROC ?= $(shell nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 4)
 JSONNETFMT_ARGS=-n 2 --max-blank-lines 2 --string-style s --comment-style s
@@ -195,7 +196,7 @@ config-test: $(JSONNET_BIN) $(JSONNET_VENDOR)
 	@cd scripts && go test ./configtest
 
 .PHONY: test
-test: $(PROMTOOL_BIN) config-test dashboards-test prometheus_alerts.yaml prometheus_rules.yaml $(ADDITIONAL_GROUPING_RULES) $(ADDITIONAL_GROUPING_ALERTS) $(STATIC_LABELS_RULES) $(STATIC_LABELS_ALERTS)
+test: $(PROMTOOL_BIN) config-test dashboards-test prometheus_alerts.yaml prometheus_rules.yaml $(ADDITIONAL_GROUPING_RULES) $(ADDITIONAL_GROUPING_ALERTS) $(STATIC_LABELS_RULES) $(STATIC_LABELS_ALERTS) $(STATIC_LABELS_PRECEDENCE_ALERTS)
 	@cd scripts && go test ./metrics
 	@$(PROMTOOL_BIN) test rules tests/*.yaml
 

@@ -344,13 +344,15 @@ A typical use is to render the mixin once per tenant and load all renderings int
 - A static label overwrites a label of the same name that the expression produces, which is how Prometheus treats the `labels` of a rule. The mixin cannot know all labels an expression produces, so it does not detect this.
 - Alerts that read recording rules carry the labels of the recorded series only when their expression keeps them. `KubeletPlegDurationHigh` keeps `tenant`, for example, while `KubeAPIErrorBudgetBurn` aggregates by cluster and does not. When both kinds set the same label, the value of `alertingRules` wins.
 - The labels of the `recordingRules` also apply to the Windows rules in `rules/windows.libsonnet`.
+- Alert label values go through Prometheus label templating, so `'{{ $labels.node }}'` is evaluated for alerts. Recording rule labels are not templated. Values are not trimmed, so a whitespace-only value is accepted.
+- The labels are added by `rules/rules.libsonnet`, `alerts/alerts.libsonnet` and `rules/windows.libsonnet`, as the last step of each. A module file that is composed on its own, such as `rules/kubelet.libsonnet`, is not labeled. Groups that are composed before the mixin are labeled as well, because the step covers every group that exists at that point, and rendering fails if such a rule already sets a label to another value. Rules composed after the mixin are left alone.
 
 ### Validation
 
 Rendering fails when:
 
-- `additionalStaticLabels` or one of its kinds is not an object, or a value is not a non-empty string. An empty label value would remove the label in Prometheus.
-- A label name is not a valid Prometheus label name or starts with `__`. The alerting rules also reserve `alertname` and `severity`.
+- `additionalStaticLabels` or one of its kinds is not an object, it has a key other than `recordingRules` and `alertingRules`, or a value is not a non-empty string. An empty label value would remove the label in Prometheus.
+- A label name is not a valid Prometheus label name or is a reserved name that starts with `__` and has more characters after it. The alerting rules also reserve `alertname` and `severity`.
 - A label is also configured in `additionalGrouping` for the same kind. Grouping preserves the label of the source series, and a constant would overwrite it.
 - A label of the alerting rules is also copied onto alerts by a `*_join_labels` setting, such as `label_team`.
 - A rule already sets the label to another value itself, such as `verb` on the API server recording rules or `long` and `short` on `KubeAPIErrorBudgetBurn`.
@@ -375,9 +377,9 @@ The group `kube-apiserver-burnrate.rules` is then named `kube-apiserver-burnrate
 
 Rulers identify a group by its name within a rule file or namespace, so a suffix lets the renderings of several tenants share one rule file or namespace. Loading the renderings into separate files or namespaces works without suffixes.
 
-- Each kind needs a string. Rendering fails when a suffix or the configuration is not.
+- Each kind needs a string. Rendering fails when a suffix or the configuration is not, or when the configuration has a key other than `recordingRules` and `alertingRules`.
 - The suffix of the recording rules also applies to the groups in `rules/windows.libsonnet`. A group is suffixed once, whichever order the mixin and the Windows rules are composed in.
-- Like `additionalStaticLabels`, the suffixes are applied by `rules/rules.libsonnet`, `alerts/alerts.libsonnet` and `rules/windows.libsonnet`. A module file that is composed on its own is not suffixed.
+- Like `additionalStaticLabels`, the suffixes are applied by `rules/rules.libsonnet`, `alerts/alerts.libsonnet` and `rules/windows.libsonnet`. A module file that is composed on its own is not suffixed. Groups that are composed before the mixin are suffixed as well.
 - Group names must stay unique within a rule file. Choose suffixes that keep the groups of all renderings in one file apart.
 
 ## Native histograms

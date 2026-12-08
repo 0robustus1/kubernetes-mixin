@@ -1,0 +1,55 @@
+# Copyright kubernetes-mixin Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The recording rules are rendered with additionalStaticLabels.recordingRules = {tenant: a}, and the
+# alerting rules with additionalStaticLabels.alertingRules = {tenant: alerts}. KubeletPlegDurationHigh
+# keeps the tenant label of the recorded series, so the two settings meet on the same label.
+rule_files:
+- ../tmp/static-labels-rules.yaml
+- ../tmp/static-labels-precedence-alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+- name: the static label of an alert wins over the label of the recorded series it reads
+  interval: 1m
+  input_series:
+  - series: 'kubelet_pleg_relist_duration_seconds_bucket{cluster="cluster",instance="instance",job="kubelet",le="10"}'
+    values: '1+0x10'
+  - series: 'kubelet_pleg_relist_duration_seconds_bucket{cluster="cluster",instance="instance",job="kubelet",le="+Inf"}'
+    values: '30+1x10'
+  - series: 'kubelet_node_name{cluster="cluster",instance="instance",node="node-a",job="kubelet"}'
+    values: '1x10'
+  promql_expr_test:
+  - eval_time: 10m
+    expr: node_quantile:kubelet_pleg_relist_duration_seconds:histogram_quantile{quantile="0.99"}
+    exp_samples:
+    - value: 10
+      labels: 'node_quantile:kubelet_pleg_relist_duration_seconds:histogram_quantile{cluster="cluster",instance="instance",node="node-a",quantile="0.99",tenant="a"}'
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: KubeletPlegDurationHigh
+    exp_alerts:
+    - exp_labels:
+        cluster: "cluster"
+        instance: "instance"
+        node: "node-a"
+        quantile: "0.99"
+        severity: "warning"
+        tenant: "alerts"
+      exp_annotations:
+        description: "The Kubelet Pod Lifecycle Event Generator has a 99th percentile duration of 10 seconds on node node-a on cluster cluster."
+        runbook_url: "https://github.com/kubernetes-sigs/kubernetes-mixin/tree/master/runbook.md#alert-name-kubeletplegdurationhigh"
+        summary: "Kubelet Pod Lifecycle Event Generator is taking too long to relist."
