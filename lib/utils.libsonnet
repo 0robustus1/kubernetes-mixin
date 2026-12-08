@@ -120,6 +120,18 @@ local enrichedKinds = ['pod', 'statefulset', 'deployment', 'daemonset', 'horizon
 // own metrics by them. Configurations without a list for the kind do not enrich it.
 local enrichmentLabels(config, kind) = std.get(config, '%ss_join_labels' % kind, []);
 
+// The kinds of rules that the configurations keyed by kind accept.
+local ruleKinds = ['recordingRules', 'alertingRules'];
+
+// Returns the configuration of a kind-keyed setting, or fails when it has other keys than the kinds,
+// which would otherwise be a silent no-op, for example after misspelling a kind.
+local failOnUnknownKinds(configName, byKind) =
+  failOnConflicts(
+    byKind,
+    [kind for kind in std.objectFields(byKind) if !std.member(ruleKinds, kind)],
+    '%s contains unknown kinds of rules, expected %s' % [configName, std.join(' or ', ruleKinds)]
+  );
+
 // The configured static labels of one kind, an object of label names to values, which are empty when
 // the configuration does not define them, for example after overriding additionalStaticLabels without
 // `+`. Fails when the configuration is not an object of objects.
@@ -128,7 +140,7 @@ local configuredStaticLabels(config, kind) =
   local labels =
     if std.type(additionalStaticLabels) != 'object'
     then error 'additionalStaticLabels must be an object, got %s' % std.type(additionalStaticLabels)
-    else std.get(additionalStaticLabels, kind, {});
+    else std.get(failOnUnknownKinds('additionalStaticLabels', additionalStaticLabels), kind, {});
   if std.type(labels) != 'object'
   then error 'additionalStaticLabels.%s must be an object of label names to string values, got %s' % [kind, std.type(labels)]
   else labels;
@@ -141,7 +153,7 @@ local configuredGroupNameSuffix(config, kind) =
   local suffix =
     if std.type(ruleGroupNameSuffixes) != 'object'
     then error 'ruleGroupNameSuffixes must be an object, got %s' % std.type(ruleGroupNameSuffixes)
-    else std.get(ruleGroupNameSuffixes, kind, '');
+    else std.get(failOnUnknownKinds('ruleGroupNameSuffixes', ruleGroupNameSuffixes), kind, '');
   if std.type(suffix) != 'string'
   then error 'ruleGroupNameSuffixes.%s must be a string, got %s' % [kind, std.type(suffix)]
   else suffix;
@@ -234,8 +246,11 @@ local validateStaticLabels(labels, staticConfig, reservedLabels) = {
       [label for label in names if std.member(enrichment, label)],
       '%s contains labels that the *_join_labels configuration copies onto alerts from kube_<kind>_labels' % name
     );
+    // Rendering the labels checks every value, so using any rule fails for an invalid configuration
+    // instead of only a full rendering of the labels.
+    local checked = std.manifestJsonMinified(labels);
     local apply(rule) =
-      if std.length(names) == 0 then rule
+      if checked == '{}' then rule
       else
         local own = if std.objectHas(rule, 'labels') then rule.labels else {};
         // A rule that already has the same value, for example because a mixin was composed in an
