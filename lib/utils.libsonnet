@@ -45,20 +45,24 @@ local failOnConflicts(labels, conflicts, message) =
   then error '%s: %s' % [message, std.join(', ', unique(conflicts))]
   else labels;
 
+local isLetter(char) =
+  (char >= 'a' && char <= 'z') ||
+  (char >= 'A' && char <= 'Z');
+
+local isDigit(char) = char >= '0' && char <= '9';
+
+local validLabelName(label) =
+  local chars = std.stringChars(label);
+  std.length(chars) > 0 &&
+  (isLetter(chars[0]) || chars[0] == '_') &&
+  std.all([isLetter(char) || isDigit(char) || char == '_' for char in chars]);
+
+local reservedLabelName(label) =
+  local chars = std.stringChars(label);
+  std.length(chars) > 2 &&
+  (chars[0] == '_') && (chars[1] == '_');
+
 local validateGroupingLabels(labels, groupingConfig) =
-  local isLetter(char) =
-    (char >= 'a' && char <= 'z') ||
-    (char >= 'A' && char <= 'Z');
-  local isDigit(char) = char >= '0' && char <= '9';
-  local validLabelName(label) =
-    local chars = std.stringChars(label);
-    std.length(chars) > 0 &&
-    (isLetter(chars[0]) || chars[0] == '_') &&
-    std.all([isLetter(char) || isDigit(char) || char == '_' for char in chars]);
-  local reservedLabelName(label) =
-    local chars = std.stringChars(label);
-    std.length(chars) > 2 &&
-    (chars[0] == '_') && (chars[1] == '_');
   [
     if std.type(label) != 'string'
     then error '%s must contain only Prometheus label name strings, got %s' % [groupingConfig, std.type(label)]
@@ -107,6 +111,47 @@ local requireAlertGroupingInRecordingRules(labels, recordingLabels, context) =
     'additionalGrouping.alertingRules labels used by recording-backed alerts must also be configured in additionalGrouping.recordingRules for %s' % context
   );
 
+// The resource kinds whose alerts are enriched with the labels of kube_<kind>_labels. Keep it in sync
+// with ruleKind().
+local enrichedKinds = ['pod', 'statefulset', 'deployment', 'daemonset', 'horizontalpodautoscaler', 'job'];
+
+// The labels that wrap_rule_for_labels copies onto the rules of the kind, such as 'pod', from the
+// kube_<kind>_labels metric. Only that metric carries them, so a rule must not group or match its
+// own metrics by them. Configurations without a list for the kind do not enrich it.
+local enrichmentLabels(config, kind) = std.get(config, '%ss_join_labels' % kind, []);
+
+// The configured static labels of one kind, an object of label names to values, which are empty when
+// the configuration does not define them, for example after overriding additionalStaticLabels without
+// `+`. Fails when the configuration is not an object of objects.
+local configuredStaticLabels(config, kind) =
+  local additionalStaticLabels = std.get(config, 'additionalStaticLabels', {});
+  local labels =
+    if std.type(additionalStaticLabels) != 'object'
+    then error 'additionalStaticLabels must be an object, got %s' % std.type(additionalStaticLabels)
+    else std.get(additionalStaticLabels, kind, {});
+  if std.type(labels) != 'object'
+  then error 'additionalStaticLabels.%s must be an object of label names to string values, got %s' % [kind, std.type(labels)]
+  else labels;
+
+local validateStaticLabels(labels, staticConfig, reservedLabels) = {
+  [
+  if !validLabelName(name)
+  then error '%s contains an invalid Prometheus label name: %s' % [staticConfig, name]
+  else if reservedLabelName(name)
+  then error '%s contains a reserved Prometheus label name that should not be used for static labels: %s' % [staticConfig, name]
+  else if std.member(reservedLabels, name)
+  then error '%s contains a label that the rules of this kind set themselves: %s' % [staticConfig, name]
+  else name
+  ]: (
+    if std.type(labels[name]) != 'string'
+    then error '%s.%s must be a string label value, got %s' % [staticConfig, name, std.type(labels[name])]
+    else if labels[name] == ''
+    then error '%s.%s must not be empty, because an empty label value removes the label' % [staticConfig, name]
+    else labels[name]
+  )
+  for name in std.objectFields(labels)
+};
+
 {
   mapRuleGroups(f): {
     groups: [
@@ -154,15 +199,51 @@ local requireAlertGroupingInRecordingRules(labels, recordingLabels, context) =
         ),
     },
 
+  // Validates the configured additional static labels of one kind ('recordingRules' or
+  // 'alertingRules'). Labels are rejected when they are not valid label names, when they are also
+  // configured in additionalGrouping for the kind, which would overwrite the preserved label with a
+  // constant, and, for alerts, when a *_join_labels list copies them from kube_<kind>_labels.
+  // Returns the validated labels, apply() which adds them to a rule and fails when the rule sets
+  // one of them itself to another value, and applyToGroups() which does so for every rule of a list
+  // of groups. Without configured labels both leave the rules unchanged.
+  staticLabels(config, kind)::
+    local name = 'additionalStaticLabels.' + kind;
+    local reserved = if kind == 'alertingRules' then ['alertname', 'severity'] else [];
+    local validated = validateStaticLabels(configuredStaticLabels(config, kind), name, reserved);
+    local names = std.objectFields(validated);
+    local enrichment = if kind == 'alertingRules' then std.flattenArrays([enrichmentLabels(config, k) for k in enrichedKinds]) else [];
+    local labels = failOnConflicts(
+      failOnConflicts(
+        validated,
+        [label for label in names if std.member(configuredGroupingLabels(config, kind), label)],
+        '%s contains labels that are also configured in additionalGrouping.%s, where a constant would overwrite the preserved label' % [name, kind]
+      ),
+      [label for label in names if std.member(enrichment, label)],
+      '%s contains labels that the *_join_labels configuration copies onto alerts from kube_<kind>_labels' % name
+    );
+    local apply(rule) =
+      if std.length(names) == 0 then rule
+      else
+        local own = if std.objectHas(rule, 'labels') then rule.labels else {};
+        // A rule that already has the same value, for example because a mixin was composed in an
+        // order that labeled it twice, is accepted. Another value is a conflict.
+        failOnConflicts(
+          rule { labels+: labels },
+          [label for label in names if std.objectHas(own, label) && own[label] != labels[label]],
+          '%s contains labels that %s sets to another value itself' % [name, if std.objectHas(rule, 'record') then 'the recording rule ' + rule.record else 'the alert ' + std.get(rule, 'alert', '<unnamed>')]
+        );
+    {
+      labels: labels,
+      apply:: apply,
+      applyToGroups(groups):: [group { rules: [apply(rule) for rule in group.rules] } for group in groups],
+    },
+
   humanizeSeconds(s)::
     if s > 60 * 60 * 24
     then '%.1f days' % (s / 60 / 60 / 24)
     else '%.1f hours' % (s / 60 / 60),
 
-  // The labels that wrap_rule_for_labels copies onto the rules of the kind, such as 'pod', from the
-  // kube_<kind>_labels metric. Only that metric carries them, so a rule must not group or match its
-  // own metrics by them. Configurations without a list for the kind do not enrich it.
-  enrichmentLabels(config, kind):: std.get(config, '%ss_join_labels' % kind, []),
+  enrichmentLabels:: enrichmentLabels,
 
   // Handle adding `group left` to join labels into rule by wrapping the rule in () * on(xxx) group_left(xxx) kube_xxx_labels
   // If kind of rule is not defined try to detect rule type by alert name

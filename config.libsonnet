@@ -190,5 +190,23 @@
       // Resource overcommit alerts apply these groups only when `showMultiCluster` is enabled.
       alertingRules: [],
     },
+
+    // Constant labels that are added to the labels of every rule of the kind. Use them to tell
+    // apart the series and alerts of several renderings of the mixin that share a ruler, or to
+    // add routing labels to alerts. Each kind is an object of label names to string values, and
+    // the two kinds are configured separately.
+    // Only the `labels` of the rules change, never their expressions. A static label overwrites
+    // a label of the same name that the expression produces.
+    // Generation fails when a configured label is invalid, is also configured in
+    // additionalGrouping for the same kind, or is already set by a rule itself, such as `severity`.
+    // Alerting rules also reject the labels of the `*_join_labels` configuration.
+    // Alerts that read recording rules carry the labels of the recorded series only when their
+    // expression keeps them, for example KubeletPlegDurationHigh does and KubeAPIErrorBudgetBurn,
+    // which aggregates by cluster, does not. When both kinds set the same label, the value of
+    // alertingRules wins.
+    additionalStaticLabels: {
+      recordingRules: {},
+      alertingRules: {},
+    },
   },
 }
