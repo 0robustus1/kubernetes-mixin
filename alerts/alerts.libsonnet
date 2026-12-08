@@ -26,6 +26,8 @@ local utils = import '../lib/utils.libsonnet';
 (import 'kube_proxy.libsonnet') +
 (import '../lib/add-runbook-links.libsonnet') +
 {
-  // Adds the additionalStaticLabels of the alerting rules to every alert of the modules above.
-  prometheusAlerts+:: utils.mapRuleGroups(utils.staticLabels($._config, 'alertingRules').apply),
+  // Adds the additionalStaticLabels and the ruleGroupNameSuffixes of the alerting rules to the modules above.
+  prometheusAlerts+:: utils.mapRuleGroups(utils.staticLabels($._config, 'alertingRules').apply) {
+    groups: utils.groupNameSuffix($._config, 'alertingRules').applyToGroups(super.groups),
+  },
 }

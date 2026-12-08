@@ -21,6 +21,8 @@ local utils = import '../lib/utils.libsonnet';
 (import 'node.libsonnet') +
 (import 'kubelet.libsonnet') +
 {
-  // Adds the additionalStaticLabels of the recording rules to every rule of the modules above.
-  prometheusRules+:: utils.mapRuleGroups(utils.staticLabels($._config, 'recordingRules').apply),
+  // Adds the additionalStaticLabels and the ruleGroupNameSuffixes of the recording rules to the modules above.
+  prometheusRules+:: utils.mapRuleGroups(utils.staticLabels($._config, 'recordingRules').apply) {
+    groups: utils.groupNameSuffix($._config, 'recordingRules').applyToGroups(super.groups),
+  },
 }
