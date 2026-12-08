@@ -13,6 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+local utils = import '../lib/utils.libsonnet';
+
 (import 'apps_alerts.libsonnet') +
 (import 'resource_alerts.libsonnet') +
 (import 'storage_alerts.libsonnet') +
@@ -22,4 +24,8 @@
 (import 'kube_scheduler.libsonnet') +
 (import 'kube_controller_manager.libsonnet') +
 (import 'kube_proxy.libsonnet') +
-(import '../lib/add-runbook-links.libsonnet')
+(import '../lib/add-runbook-links.libsonnet') +
+{
+  // Adds the additionalStaticLabels of the alerting rules to every alert of the modules above.
+  prometheusAlerts+:: utils.mapRuleGroups(utils.staticLabels($._config, 'alertingRules').apply),
+}
