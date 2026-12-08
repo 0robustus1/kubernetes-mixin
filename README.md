@@ -360,6 +360,26 @@ Rendering fails when:
 - The labels are only added to the rules. References to the mixin's own recorded series are not filtered by them, so a rendering that shares a ruler with others can still read the recorded series of the others. Select the data of each rendering with its metrics, or by an external mechanism, until the mixin can filter such references.
 - The bundled dashboards do not use `additionalStaticLabels`. They read the recorded series without the extra labels, and queries that match recorded and raw series without `on(...)` can lose their matches.
 
+## Rule group name suffixes
+
+`ruleGroupNameSuffixes` appends a suffix to the name of every rule group. Configure the suffixes separately for the recording and the alerting rules:
+
+```jsonnet
+    ruleGroupNameSuffixes+: {
+      recordingRules: '-tenant-a',
+      alertingRules: '-tenant-a',
+    },
+```
+
+The group `kube-apiserver-burnrate.rules` is then named `kube-apiserver-burnrate.rules-tenant-a`, and the alert group `kubernetes-apps` is named `kubernetes-apps-tenant-a`. The suffix is appended as it is, so include any separator. Only the group names change. Without configured suffixes the rendered rules are unchanged.
+
+Rulers identify a group by its name within a rule file or namespace, so a suffix lets the renderings of several tenants share one rule file or namespace. Loading the renderings into separate files or namespaces works without suffixes.
+
+- Each kind needs a string. Rendering fails when a suffix or the configuration is not.
+- The suffix of the recording rules also applies to the groups in `rules/windows.libsonnet`. A group is suffixed once, whichever order the mixin and the Windows rules are composed in.
+- Like `additionalStaticLabels`, the suffixes are applied by `rules/rules.libsonnet`, `alerts/alerts.libsonnet` and `rules/windows.libsonnet`. A module file that is composed on its own is not suffixed.
+- Group names must stay unique within a rule file. Choose suffixes that keep the groups of all renderings in one file apart.
+
 ## Native histograms
 
 Set `nativeHistograms: true` in `_config` to switch `histogram_quantile` rules, alerts, and dashboard queries (along with companion rate queries) to Prometheus native histograms instead of classic `_bucket` and `_count` series. This option requires Prometheus v3.8.0+ with `scrape_native_histograms: true`.

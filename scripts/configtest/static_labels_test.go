@@ -18,19 +18,30 @@ const (
 	staticAlerting  = "additionalStaticLabels.alertingRules"
 )
 
+const (
+	windowsAfterMixin  = `(import 'mixin.libsonnet') + (import 'rules/windows.libsonnet')`
+	windowsBeforeMixin = `(import 'rules/windows.libsonnet') + (import 'mixin.libsonnet')`
+)
+
 // renderStatic evaluates an expression over the full mixin, composed with the Windows rules, with the
 // extra `_config` source applied, and returns its JSON.
 func renderStatic(t *testing.T, config, expr string) (string, error) {
+	t.Helper()
+	return renderStaticWith(t, windowsAfterMixin, config, expr)
+}
+
+// renderStaticWith is renderStatic with the given Jsonnet composition of the mixin.
+func renderStaticWith(t *testing.T, imports, config, expr string) (string, error) {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	snippet := fmt.Sprintf(`local mixin = (import 'mixin.libsonnet') + (import 'rules/windows.libsonnet') {
+	snippet := fmt.Sprintf(`local mixin = (%s) {
   _config+:: { %s },
 };
 %s
-`, config, expr)
+`, imports, config, expr)
 	vm := jsonnet.MakeVM()
 	// The repository root serves the snippet's imports; vendor serves the mixin's dependencies.
 	vm.Importer(&jsonnet.FileImporter{JPaths: []string{root, filepath.Join(root, "vendor")}})
@@ -216,20 +227,8 @@ func TestStaticLabelsDefaultsAddNothing(t *testing.T) {
 
 // The Windows rules are composed with the mixin in either order, and the rules are labeled once.
 func TestStaticLabelsWithWindowsInEitherOrder(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, imports := range []string{
-		`(import 'mixin.libsonnet') + (import 'rules/windows.libsonnet')`,
-		`(import 'rules/windows.libsonnet') + (import 'mixin.libsonnet')`,
-	} {
-		snippet := fmt.Sprintf(`local mixin = (%s) { _config+:: { additionalStaticLabels+: { recordingRules: { tenant: 'a' } } } };
-mixin.prometheusRules
-`, imports)
-		vm := jsonnet.MakeVM()
-		vm.Importer(&jsonnet.FileImporter{JPaths: []string{root, filepath.Join(root, "vendor")}})
-		out, err := vm.EvaluateAnonymousSnippet("order.jsonnet", snippet)
+	for _, imports := range []string{windowsAfterMixin, windowsBeforeMixin} {
+		out, err := renderStaticWith(t, imports, `additionalStaticLabels+: { recordingRules: { tenant: 'a' } }`, "mixin.prometheusRules")
 		if err != nil {
 			t.Fatalf("%s failed: %s", imports, err)
 		}
