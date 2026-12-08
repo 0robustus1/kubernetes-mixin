@@ -324,6 +324,42 @@ Each rule module validates the labels for its own rules, so the full mixin accep
 - The Windows node memory utilisation ratio keeps its global `scalar(sum(...))` denominator, because the expression has no `by(...)` or `on(...)` clause to extend.
 - The bundled dashboards do not support `additionalGrouping.recordingRules`. Dashboard generation is not blocked, but arbitrary dimensions require corresponding Grafana variables and selectors. Without those customizations, two tenants exposing the same cluster, namespace, and pod identity can produce multiple right-hand series for dashboard joins that match only those standard labels. Deployments that need grouped dashboards must provide customized dashboards that select and match every additional dimension.
 
+## Additional static labels
+
+`additionalStaticLabels` adds constant labels to the rules the mixin renders. Configure the labels separately for the recording and the alerting rules:
+
+```jsonnet
+    additionalStaticLabels+: {
+      recordingRules: { tenant: 'a' },
+      alertingRules: { team: 'platform' },
+    },
+```
+
+Every recording rule then records its series with `tenant="a"`, and every alert carries `team="platform"`. The expressions do not change, only the `labels` of the rules. Without configured labels the rendered rules are unchanged.
+
+A typical use is to render the mixin once per tenant and load all renderings into one ruler. Each rendering then writes distinct series instead of overwriting the series of the others. Keep each rendering in its own rule file or namespace, because the group names are identical.
+
+### Semantics
+
+- A static label overwrites a label of the same name that the expression produces, which is how Prometheus treats the `labels` of a rule. The mixin cannot know all labels an expression produces, so it does not detect this.
+- Alerts that read recording rules carry the labels of the recorded series only when their expression keeps them. `KubeletPlegDurationHigh` keeps `tenant`, for example, while `KubeAPIErrorBudgetBurn` aggregates by cluster and does not. When both kinds set the same label, the value of `alertingRules` wins.
+- The labels of the `recordingRules` also apply to the Windows rules in `rules/windows.libsonnet`.
+
+### Validation
+
+Rendering fails when:
+
+- `additionalStaticLabels` or one of its kinds is not an object, or a value is not a non-empty string. An empty label value would remove the label in Prometheus.
+- A label name is not a valid Prometheus label name or starts with `__`. The alerting rules also reserve `alertname` and `severity`.
+- A label is also configured in `additionalGrouping` for the same kind. Grouping preserves the label of the source series, and a constant would overwrite it.
+- A label of the alerting rules is also copied onto alerts by a `*_join_labels` setting, such as `label_team`.
+- A rule already sets the label to another value itself, such as `verb` on the API server recording rules or `long` and `short` on `KubeAPIErrorBudgetBurn`.
+
+### Limitations
+
+- The labels are only added to the rules. References to the mixin's own recorded series are not filtered by them, so a rendering that shares a ruler with others can still read the recorded series of the others. Select the data of each rendering with its metrics, or by an external mechanism, until the mixin can filter such references.
+- The bundled dashboards do not use `additionalStaticLabels`. They read the recorded series without the extra labels, and queries that match recorded and raw series without `on(...)` can lose their matches.
+
 ## Native histograms
 
 Set `nativeHistograms: true` in `_config` to switch `histogram_quantile` rules, alerts, and dashboard queries (along with companion rate queries) to Prometheus native histograms instead of classic `_bucket` and `_count` series. This option requires Prometheus v3.8.0+ with `scrape_native_histograms: true`.

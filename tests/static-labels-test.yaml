@@ -1,0 +1,145 @@
+# Copyright kubernetes-mixin Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+rule_files:
+- ../tmp/static-labels-rules.yaml
+- ../tmp/static-labels-alerts.yaml
+
+evaluation_interval: 1m
+
+# The recording rules are rendered with additionalStaticLabels.recordingRules = {tenant: a} and the
+# alerting rules with additionalStaticLabels.alertingRules = {team: platform}. The input series carry
+# no tenant label: it is added by the recording rules.
+tests:
+- name: static labels are added to a recording rule chain that joins recorded and raw series
+  interval: 1m
+  input_series:
+  - series: 'node_cpu_seconds_total{cluster="cluster",namespace="monitoring",pod="node-exporter",job="node-exporter",mode="idle",cpu="0"}'
+    values: '1 1'
+  - series: 'node_cpu_seconds_total{cluster="cluster",namespace="monitoring",pod="node-exporter",job="node-exporter",mode="idle",cpu="1"}'
+    values: '1 1'
+  - series: 'kube_pod_info{cluster="cluster",namespace="monitoring",pod="node-exporter",node="node-a",job="kube-state-metrics"}'
+    values: '1 1'
+  promql_expr_test:
+  - eval_time: 1m
+    expr: 'node_namespace_pod:kube_pod_info:'
+    exp_samples:
+    - value: 1
+      labels: 'node_namespace_pod:kube_pod_info:{cluster="cluster",namespace="monitoring",node="node-a",pod="node-exporter",tenant="a"}'
+  - eval_time: 1m
+    expr: node:node_num_cpu:sum
+    exp_samples:
+    - value: 2
+      labels: 'node:node_num_cpu:sum{cluster="cluster",node="node-a",tenant="a"}'
+
+- name: static labels keep the labels that a recording rule sets itself
+  interval: 1m
+  input_series:
+  - series: 'apiserver_request_sli_duration_seconds_count{cluster="cluster",job="kube-apiserver",verb="POST",subresource=""}'
+    values: '0+600x15'
+  - series: 'apiserver_request_sli_duration_seconds_bucket{cluster="cluster",job="kube-apiserver",verb="POST",subresource="",le="1.0"}'
+    values: '0+480x15'
+  - series: 'apiserver_request_total{cluster="cluster",job="kube-apiserver",verb="POST",code="200"}'
+    values: '0+540x15'
+  - series: 'apiserver_request_total{cluster="cluster",job="kube-apiserver",verb="POST",code="500"}'
+    values: '0+60x15'
+  promql_expr_test:
+  - eval_time: 10m
+    expr: cluster_verb:apiserver_request_sli_bad_events:rate5m{verb="write"}
+    exp_samples:
+    - value: 3
+      labels: 'cluster_verb:apiserver_request_sli_bad_events:rate5m{cluster="cluster",tenant="a",verb="write"}'
+  - eval_time: 10m
+    expr: apiserver_request:burnrate5m{verb="write"}
+    exp_samples:
+    - value: 0.3
+      labels: 'apiserver_request:burnrate5m{cluster="cluster",tenant="a",verb="write"}'
+  - eval_time: 10m
+    expr: apiserver_request:burnrate1h{verb="write"}
+    exp_samples:
+    - value: 0.30000000000000004
+      labels: 'apiserver_request:burnrate1h{cluster="cluster",tenant="a",verb="write"}'
+  # The alert reads the recorded burn rates, but aggregates them by cluster, so the tenant label of the
+  # recorded series does not reach the alert. Only the static label of the alert is added.
+  alert_rule_test:
+  - eval_time: 13m
+    alertname: KubeAPIErrorBudgetBurn
+    exp_alerts:
+    - exp_labels:
+        cluster: "cluster"
+        long: "1h"
+        severity: "critical"
+        short: "5m"
+        team: "platform"
+      exp_annotations:
+        description: "The Kube API server is burning too much error budget on cluster cluster."
+        runbook_url: "https://github.com/kubernetes-sigs/kubernetes-mixin/tree/master/runbook.md#alert-name-kubeapierrorbudgetburn"
+        summary: "The Kube API server is burning too much error budget."
+
+- name: static labels do not stop the alert that reads the kubelet PLEG recording rule
+  interval: 1m
+  input_series:
+  - series: 'kubelet_pleg_relist_duration_seconds_bucket{cluster="cluster",instance="instance",job="kubelet",le="10"}'
+    values: '1+0x10'
+  - series: 'kubelet_pleg_relist_duration_seconds_bucket{cluster="cluster",instance="instance",job="kubelet",le="+Inf"}'
+    values: '30+1x10'
+  - series: 'kubelet_node_name{cluster="cluster",instance="instance",node="node-a",job="kubelet"}'
+    values: '1x10'
+  promql_expr_test:
+  - eval_time: 10m
+    expr: node_quantile:kubelet_pleg_relist_duration_seconds:histogram_quantile{quantile="0.99"}
+    exp_samples:
+    - value: 10
+      labels: 'node_quantile:kubelet_pleg_relist_duration_seconds:histogram_quantile{cluster="cluster",instance="instance",node="node-a",quantile="0.99",tenant="a"}'
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: KubeletPlegDurationHigh
+    exp_alerts:
+    - exp_labels:
+        cluster: "cluster"
+        instance: "instance"
+        node: "node-a"
+        quantile: "0.99"
+        severity: "warning"
+        team: "platform"
+        tenant: "a"
+      exp_annotations:
+        description: "The Kubelet Pod Lifecycle Event Generator has a 99th percentile duration of 10 seconds on node node-a on cluster cluster."
+        runbook_url: "https://github.com/kubernetes-sigs/kubernetes-mixin/tree/master/runbook.md#alert-name-kubeletplegdurationhigh"
+        summary: "Kubelet Pod Lifecycle Event Generator is taking too long to relist."
+
+# The overcommit alert subtracts a raw series, which has no tenant label, from a recorded series, which
+# has. Both sides are aggregated by cluster first, so they still match.
+- name: static labels do not stop the resource overcommit alert that mixes recorded and raw series
+  interval: 1m
+  input_series:
+  - series: 'namespace_cpu:kube_pod_container_resource_requests:sum{cluster="cluster",tenant="a"}'
+    values: '11x15'
+  - series: 'kube_node_status_allocatable{cluster="cluster",node="node-a",resource="cpu",job="kube-state-metrics"}'
+    values: '10x15'
+  - series: 'kube_node_role{cluster="cluster",node="node-a",role="control-plane",job="kube-state-metrics"}'
+    values: '1x15'
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: KubeCPUOvercommit
+    exp_alerts:
+    - exp_labels:
+        cluster: "cluster"
+        severity: "warning"
+        team: "platform"
+      exp_annotations:
+        description: "Cluster cluster has overcommitted CPU resource requests for Pods by 1.00 CPU shares and cannot tolerate node failure."
+        runbook_url: "https://github.com/kubernetes-sigs/kubernetes-mixin/tree/master/runbook.md#alert-name-kubecpuovercommit"
+        summary: "Cluster has overcommitted CPU resource requests."

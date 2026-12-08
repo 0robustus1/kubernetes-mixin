@@ -32,6 +32,8 @@ METRICS_FILE=metrics.txt
 MIXIN_SOURCES=mixin.libsonnet config.libsonnet lib/utils.libsonnet
 ADDITIONAL_GROUPING_RULES=tmp/additional-grouping-rules.yaml
 ADDITIONAL_GROUPING_ALERTS=tmp/additional-grouping-alerts.yaml
+STATIC_LABELS_RULES=tmp/static-labels-rules.yaml
+STATIC_LABELS_ALERTS=tmp/static-labels-alerts.yaml
 TOOLING=$(JB_BIN) $(JSONNETLINT_BIN) $(JSONNET_BIN) $(JSONNETFMT_BIN) $(PROMTOOL_BIN) $(MARKDOWNFMT_BIN) $(VALE_BIN) $(PINT_BIN)
 NPROC ?= $(shell nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 4)
 JSONNETFMT_ARGS=-n 2 --max-blank-lines 2 --string-style s --comment-style s
@@ -122,6 +124,10 @@ tmp/additional-grouping-%.yaml: tests/additional-grouping-%.jsonnet $(JSONNET_BI
 	@mkdir -p $(@D)
 	@$(JSONNET_BIN) -J vendor -S $< > $@.tmp && mv $@.tmp $@
 
+tmp/static-labels-%.yaml: tests/static-labels-%.jsonnet $(JSONNET_BIN) $(JSONNET_VENDOR) $(MIXIN_SOURCES) rules/*.libsonnet alerts/*.libsonnet
+	@mkdir -p $(@D)
+	@$(JSONNET_BIN) -J vendor -S $< > $@.tmp && mv $@.tmp $@
+
 $(OUT_DIR)/.dashboards-generated: $(JSONNET_BIN) $(JSONNET_VENDOR) mixin.libsonnet lib/dashboards.jsonnet $(DASHBOARD_SOURCES)
 	@mkdir -p $(OUT_DIR)
 	@$(JSONNET_BIN) -J vendor -m $(OUT_DIR) lib/dashboards.jsonnet
@@ -189,7 +195,7 @@ config-test: $(JSONNET_BIN) $(JSONNET_VENDOR)
 	@cd scripts && go test ./configtest
 
 .PHONY: test
-test: $(PROMTOOL_BIN) config-test dashboards-test prometheus_alerts.yaml prometheus_rules.yaml $(ADDITIONAL_GROUPING_RULES) $(ADDITIONAL_GROUPING_ALERTS)
+test: $(PROMTOOL_BIN) config-test dashboards-test prometheus_alerts.yaml prometheus_rules.yaml $(ADDITIONAL_GROUPING_RULES) $(ADDITIONAL_GROUPING_ALERTS) $(STATIC_LABELS_RULES) $(STATIC_LABELS_ALERTS)
 	@cd scripts && go test ./metrics
 	@$(PROMTOOL_BIN) test rules tests/*.yaml
 
