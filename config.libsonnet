@@ -208,5 +208,15 @@
       recordingRules: {},
       alertingRules: {},
     },
+
+    // Suffixes that are appended to the name of every rule group of the kind, for example
+    // '-tenant-a'. The suffix is appended as it is, so include any separator. Rulers identify a group
+    // by its name within a rule file or namespace, so suffixes keep the groups of several renderings
+    // of the mixin apart when they are loaded together. The two kinds are configured separately.
+    // Only the group names change.
+    ruleGroupNameSuffixes: {
+      recordingRules: '',
+      alertingRules: '',
+    },
   },
 }

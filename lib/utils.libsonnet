@@ -133,6 +133,19 @@ local configuredStaticLabels(config, kind) =
   then error 'additionalStaticLabels.%s must be an object of label names to string values, got %s' % [kind, std.type(labels)]
   else labels;
 
+// The configured group name suffix of one kind, which is empty when the configuration does not define
+// it, for example after overriding ruleGroupNameSuffixes without `+`. Fails when the configuration is
+// not an object of strings.
+local configuredGroupNameSuffix(config, kind) =
+  local ruleGroupNameSuffixes = std.get(config, 'ruleGroupNameSuffixes', {});
+  local suffix =
+    if std.type(ruleGroupNameSuffixes) != 'object'
+    then error 'ruleGroupNameSuffixes must be an object, got %s' % std.type(ruleGroupNameSuffixes)
+    else std.get(ruleGroupNameSuffixes, kind, '');
+  if std.type(suffix) != 'string'
+  then error 'ruleGroupNameSuffixes.%s must be a string, got %s' % [kind, std.type(suffix)]
+  else suffix;
+
 local validateStaticLabels(labels, staticConfig, reservedLabels) = {
   [
   if !validLabelName(name)
@@ -236,6 +249,22 @@ local validateStaticLabels(labels, staticConfig, reservedLabels) = {
       labels: labels,
       apply:: apply,
       applyToGroups(groups):: [group { rules: [apply(rule) for rule in group.rules] } for group in groups],
+    },
+
+  // The configured name suffix of the rule groups of one kind ('recordingRules' or 'alertingRules').
+  // Returns the validated suffix, apply() which appends it to the name of a group, and
+  // applyToGroups() which does so for a list of groups. A group that was suffixed once is not
+  // suffixed again, so composing the mixin with the Windows rules in either order is safe.
+  // Without a configured suffix both leave the groups unchanged.
+  groupNameSuffix(config, kind)::
+    local suffix = configuredGroupNameSuffix(config, kind);
+    local apply(group) =
+      if suffix == '' || std.objectHasAll(group, 'groupNameSuffixApplied') then group
+      else group { name: group.name + suffix, groupNameSuffixApplied:: true };
+    {
+      suffix: suffix,
+      apply:: apply,
+      applyToGroups(groups):: [apply(group) for group in groups],
     },
 
   humanizeSeconds(s)::
