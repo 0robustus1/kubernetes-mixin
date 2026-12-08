@@ -13,8 +13,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+local utils = import '../lib/utils.libsonnet';
+
 (import 'kube_apiserver.libsonnet') +
 (import 'apps.libsonnet') +
 (import 'kube_scheduler.libsonnet') +
 (import 'node.libsonnet') +
-(import 'kubelet.libsonnet')
+(import 'kubelet.libsonnet') +
+{
+  // Adds the additionalStaticLabels of the recording rules to every rule of the modules above.
+  prometheusRules+:: utils.mapRuleGroups(utils.staticLabels($._config, 'recordingRules').apply),
+}
