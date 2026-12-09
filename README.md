@@ -357,9 +357,31 @@ Rendering fails when:
 - A label of the alerting rules is also copied onto alerts by a `*_join_labels` setting, such as `label_team`.
 - A rule already sets the label to another value itself, such as `verb` on the API server recording rules or `long` and `short` on `KubeAPIErrorBudgetBurn`.
 
+### Filtering references to recorded series
+
+Several rules read the series that other rules of the mixin record, for example `node_namespace_pod:kube_pod_info:` and `apiserver_request:burnrate1h`. In a ruler that holds the renderings of several tenants, such a rule reads the series of every tenant, and computes the wrong value. `filterRecordedReferences` limits these references to the series that carry the labels of `additionalStaticLabels.recordingRules`. Configure it separately for the recording and the alerting rules:
+
+```jsonnet
+    additionalStaticLabels+: {
+      recordingRules: { tenant: 'a' },
+    },
+    filterRecordedReferences+: {
+      recordingRules: true,
+      alertingRules: true,
+    },
+```
+
+Every reference to a recorded series in the expression then gets the static labels as `=` matchers, so `topk by (cluster, namespace, pod) (1, node_namespace_pod:kube_pod_info:)` reads `node_namespace_pod:kube_pod_info:{tenant="a"}`. Other metrics are not changed. `recordingRules` filters the recording rules, including the Windows rules, and `alertingRules` filters the alerts that read recording rules: `KubeAPIErrorBudgetBurn`, `KubeletPlegDurationHigh`, `KubeCPUOvercommit` and `KubeMemoryOvercommit`. Both use the labels of `additionalStaticLabels.recordingRules`, because those are the labels of the recorded series. Both are off by default.
+
+- Every recorded series that a rule reads must carry the labels, which means it is written by this rendering of the mixin. A series with the same name from another source, without the labels, is not read any more.
+- Switching it on also moves the reads to the new series, so results stay empty until the recording rules have recorded with the labels.
+- Rendering fails when a kind is enabled and `additionalStaticLabels.recordingRules` is empty, because there is nothing to filter by, and when `alertingRules` is enabled but the recording rules are not part of the same mixin, because the names of the recorded series are not known.
+- Only the references to recorded series change. Names inside strings and comments are not references, and the dashboards are not changed.
+- The filter parses every expression in Jsonnet, which slows the rendering down when it is enabled: by about 0.6 seconds with go-jsonnet, and by about 5 seconds with the C++ implementation of jsonnet, on top of its slower baseline.
+
 ### Limitations
 
-- The labels are only added to the rules. References to the mixin's own recorded series are not filtered by them, so a rendering that shares a ruler with others can still read the recorded series of the others. Select the data of each rendering with its metrics, or by an external mechanism, until the mixin can filter such references.
+- The labels are only added to the rules. Unless you enable `filterRecordedReferences`, the rules still read the recorded series of every rendering in the ruler, so a rendering that shares a ruler with others can read the recorded series of the others.
 - The bundled dashboards do not use `additionalStaticLabels`. They read the recorded series without the extra labels, and queries that match recorded and raw series without `on(...)` can lose their matches.
 
 ## Rule group name suffixes

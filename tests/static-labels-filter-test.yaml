@@ -1,0 +1,77 @@
+# Copyright kubernetes-mixin Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The rules are rendered with additionalStaticLabels.recordingRules = {tenant: a} and the filter of the
+# references to recorded series. The input series of the recorded names stand for the recorded series
+# of two renderings in one ruler, for the tenants a and b.
+rule_files:
+- ../tmp/static-labels-filter-rules.yaml
+- ../tmp/static-labels-filter-alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+- name: a recording rule reads only the recorded series of its own tenant
+  interval: 1m
+  input_series:
+  - series: 'node_cpu_seconds_total{cluster="cluster",namespace="monitoring",pod="node-exporter",job="node-exporter",mode="idle",cpu="0"}'
+    values: '1 1'
+  - series: 'node_cpu_seconds_total{cluster="cluster",namespace="monitoring",pod="node-exporter",job="node-exporter",mode="idle",cpu="1"}'
+    values: '1 1'
+  # Tenant a records its own pod to node mapping from this series.
+  - series: 'kube_pod_info{cluster="cluster",namespace="monitoring",pod="node-exporter",node="node-a",job="kube-state-metrics"}'
+    values: '1 1'
+  # The same pod identity is recorded for tenant b on another node. It must not be read.
+  - series: 'node_namespace_pod:kube_pod_info:{cluster="cluster",namespace="monitoring",pod="node-exporter",node="node-b",tenant="b"}'
+    values: '1 1'
+  # The utilization of both tenants, aggregated by cluster.
+  - series: 'node:node_cpu_utilization:ratio_rate5m{cluster="cluster",node="node-a",tenant="a"}'
+    values: '0.2 0.2'
+  - series: 'node:node_cpu_utilization:ratio_rate5m{cluster="cluster",node="node-b",tenant="b"}'
+    values: '0.8 0.8'
+  promql_expr_test:
+  - eval_time: 1m
+    expr: node:node_num_cpu:sum
+    exp_samples:
+    - value: 2
+      labels: 'node:node_num_cpu:sum{cluster="cluster",node="node-a",tenant="a"}'
+  - eval_time: 1m
+    expr: cluster:node_cpu:ratio_rate5m
+    exp_samples:
+    - value: 0.2
+      labels: 'cluster:node_cpu:ratio_rate5m{cluster="cluster",tenant="a"}'
+
+- name: an alert reads only the recorded series of its own tenant
+  interval: 1m
+  input_series:
+  - series: 'node_quantile:kubelet_pleg_relist_duration_seconds:histogram_quantile{cluster="cluster",instance="instance-a",node="node-a",quantile="0.99",tenant="a"}'
+    values: '10x10'
+  - series: 'node_quantile:kubelet_pleg_relist_duration_seconds:histogram_quantile{cluster="cluster",instance="instance-b",node="node-b",quantile="0.99",tenant="b"}'
+    values: '10x10'
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: KubeletPlegDurationHigh
+    exp_alerts:
+    - exp_labels:
+        cluster: "cluster"
+        instance: "instance-a"
+        node: "node-a"
+        quantile: "0.99"
+        severity: "warning"
+        tenant: "a"
+      exp_annotations:
+        description: "The Kubelet Pod Lifecycle Event Generator has a 99th percentile duration of 10 seconds on node node-a on cluster cluster."
+        runbook_url: "https://github.com/kubernetes-sigs/kubernetes-mixin/tree/master/runbook.md#alert-name-kubeletplegdurationhigh"
+        summary: "Kubelet Pod Lifecycle Event Generator is taking too long to relist."

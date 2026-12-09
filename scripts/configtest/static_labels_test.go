@@ -118,6 +118,7 @@ func TestStaticLabelsFailures(t *testing.T) {
 type renderedRule struct {
 	Record string            `json:"record"`
 	Alert  string            `json:"alert"`
+	Expr   string            `json:"expr"`
 	Labels map[string]string `json:"labels"`
 }
 
