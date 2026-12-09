@@ -26,8 +26,17 @@ local utils = import '../lib/utils.libsonnet';
 (import 'kube_proxy.libsonnet') +
 (import '../lib/add-runbook-links.libsonnet') +
 {
-  // Adds the additionalStaticLabels and the ruleGroupNameSuffixes of the alerting rules to the modules above.
-  prometheusAlerts+:: utils.mapRuleGroups(utils.staticLabels($._config, 'alertingRules').apply) {
-    groups: utils.groupNameSuffix($._config, 'alertingRules').applyToGroups(super.groups),
-  },
+  // Adds the additionalStaticLabels, the filtering of the references to recorded series and the
+  // ruleGroupNameSuffixes of the alerting rules to the modules above.
+  prometheusAlerts+::
+    local static = utils.staticLabels($._config, 'alertingRules');
+    // The names are only needed, and the recording rules only required, when the filter is enabled.
+    local recorded =
+      if std.objectHasAll($, 'prometheusRules')
+      then [rule.record for group in $.prometheusRules.groups for rule in group.rules if std.objectHas(rule, 'record')]
+      else error 'filterRecordedReferences.alertingRules requires the recording rules to know which series they record, compose rules/rules.libsonnet with the alerts';
+    local references = utils.referenceFilter($._config, 'alertingRules', recorded);
+    utils.mapRuleGroups(function(rule) static.apply(references.apply(rule))) {
+      groups: utils.groupNameSuffix($._config, 'alertingRules').applyToGroups(super.groups),
+    },
 }
