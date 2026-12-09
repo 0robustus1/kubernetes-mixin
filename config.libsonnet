@@ -220,5 +220,21 @@
       recordingRules: '',
       alertingRules: '',
     },
+
+    // Limits the references to the mixin's own recorded series to the series that carry the labels of
+    // additionalStaticLabels.recordingRules, so that a rendering only reads what it recorded itself.
+    // Without it, a rule such as one that aggregates a recorded series by cluster also reads the
+    // series of other renderings in the same ruler. The labels are added to the expressions as `=`
+    // matchers, for every reference to a recorded name.
+    // recordingRules filters the recording rules and alertingRules the alerts that read recording
+    // rules, such as KubeAPIErrorBudgetBurn. The two kinds are configured separately.
+    // Generation fails when a kind is enabled without additionalStaticLabels.recordingRules, and when
+    // alertingRules is enabled without the recording rules in the same mixin.
+    // Every recorded series that a rule reads must then be written with the labels, so by this
+    // rendering of the mixin.
+    filterRecordedReferences: {
+      recordingRules: false,
+      alertingRules: false,
+    },
   },
 }

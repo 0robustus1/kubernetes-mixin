@@ -158,6 +158,90 @@ local configuredGroupNameSuffix(config, kind) =
   then error 'ruleGroupNameSuffixes.%s must be a string, got %s' % [kind, std.type(suffix)]
   else suffix;
 
+// The configured switch of reference filtering for one kind, which is off when the configuration does
+// not define it, for example after overriding filterRecordedReferences without `+`. Fails when the
+// configuration is not an object of booleans.
+local configuredReferenceFilter(config, kind) =
+  local filterRecordedReferences = std.get(config, 'filterRecordedReferences', {});
+  local enabled =
+    if std.type(filterRecordedReferences) != 'object'
+    then error 'filterRecordedReferences must be an object, got %s' % std.type(filterRecordedReferences)
+    else std.get(failOnUnknownKinds('filterRecordedReferences', filterRecordedReferences), kind, false);
+  if std.type(enabled) != 'boolean'
+  then error 'filterRecordedReferences.%s must be a boolean, got %s' % [kind, std.type(enabled)]
+  else enabled;
+
+// Splits a PromQL expression into tokens, in order, so that joining their texts gives the expression
+// back. A token is a run of metric name characters ('name'), a string or a comment ('literal'), or any
+// other run of characters ('other').
+// The literals are found first, from the few characters that can start, escape or end one, and the
+// code between them is split into runs without any state, because evaluating a state for every
+// character of every rule expression is too slow.
+local promqlTokens(expr) =
+  local chars = std.stringChars(expr);
+  local count = std.length(chars);
+  local nameChars = { [c]: true for c in std.stringChars('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:') };
+  // The positions of the characters that matter for literals.
+  local special = { [c]: true for c in ['"', "'", '`', '#', '\\', '\n'] };
+  local events = [i for i in std.range(0, count - 1) if std.objectHas(special, chars[i])];
+  local scan = std.foldl(
+    function(state, i)
+      local c = chars[i];
+      if i == state.skip then state
+      else if state.mode == 'string' then
+        if c == '\\' && state.quote != '`' then state { skip: i + 1 }
+        else if c == state.quote then state { mode: 'code', literals: state.literals + [[state.start, i + 1]] }
+        else state
+      else if state.mode == 'comment' then
+        if c == '\n' then state { mode: 'code', literals: state.literals + [[state.start, i]] } else state
+      else if c == '"' || c == "'" || c == '`' then state { mode: 'string', start: i, quote: c }
+      else if c == '#' then state { mode: 'comment', start: i }
+      else state,
+    events,
+    { mode: 'code', start: 0, quote: '', skip: -1, literals: [] }
+  );
+  local literals = scan.literals + (if scan.mode == 'code' then [] else [[scan.start, count]]);
+  // The tokens of a piece of code, without any literal in it.
+  local codeTokens(from, to) =
+    local text = std.substr(expr, from, to - from);
+    local isName = [std.objectHas(nameChars, c) for c in std.stringChars(text)];
+    local starts = [i for i in std.range(0, to - from - 1) if i == 0 || isName[i] != isName[i - 1]];
+    [
+      {
+        text: std.substr(text, starts[k], (if k + 1 < std.length(starts) then starts[k + 1] else to - from) - starts[k]),
+        kind: if isName[starts[k]] then 'name' else 'other',
+      }
+      for k in std.range(0, std.length(starts) - 1)
+    ];
+  std.flattenArrays([
+    codeTokens(if k == 0 then 0 else literals[k - 1][1], if k < std.length(literals) then literals[k][0] else count)
+    + (if k < std.length(literals) then [{ text: std.substr(expr, literals[k][0], literals[k][1] - literals[k][0]), kind: 'literal' }] else [])
+    for k in std.range(0, std.length(literals))
+  ]);
+
+// Adds the matchers, such as `tenant="a"`, to every selector in the expression whose metric name is
+// one of the names. Names inside strings and comments are not references. `foo` becomes
+// `foo{tenant="a"}` and `foo{verb="read"}` becomes `foo{tenant="a",verb="read"}`.
+local addMatchersToReferences(expr, names, matchers) =
+  local join = std.join(',', matchers);
+  local tokens = promqlTokens(expr);
+  local blank = ' \t\r\n';
+  local isReference(token) = token.kind == 'name' && std.objectHas(names, token.text);
+  // Whether the token continues the selector of the reference before it with its label matchers.
+  local opensMatchers(token) = token.kind == 'other' && std.startsWith(std.lstripChars(token.text, blank), '{');
+  std.join('', [
+    local token = tokens[i];
+    if isReference(token)
+    then token.text + (if i + 1 < std.length(tokens) && opensMatchers(tokens[i + 1]) then '' else '{' + join + '}')
+    else if i > 0 && isReference(tokens[i - 1]) && opensMatchers(token)
+    then
+      local rest = std.lstripChars(token.text, blank);
+      local space = std.substr(token.text, 0, std.length(token.text) - std.length(rest));
+      space + '{' + join + (if std.startsWith(rest, '{}') then '' else ',') + std.substr(rest, 1, std.length(rest) - 1)
+    else token.text
+    for i in std.range(0, std.length(tokens) - 1)
+  ]);
+
 local validateStaticLabels(labels, staticConfig, reservedLabels) = {
   [
   if !validLabelName(name)
@@ -280,6 +364,32 @@ local validateStaticLabels(labels, staticConfig, reservedLabels) = {
       suffix: suffix,
       apply:: apply,
       applyToGroups(groups):: [apply(group) for group in groups],
+    },
+
+  // Filters the references to recorded series. The recorded series of the mixin carry the labels of
+  // additionalStaticLabels.recordingRules, so every reference to one of the recordedNames in a rule
+  // expression is limited to the series with those labels, and a rule only reads what its own
+  // rendering recorded. It is enabled per kind ('recordingRules' or 'alertingRules') by
+  // filterRecordedReferences and fails when there are no static labels to filter by.
+  // Returns apply(), which rewrites the expression of a rule once, and applyToGroups(), which does so
+  // for every rule of a list of groups. recordedNames is only evaluated when the filter is enabled.
+  // Disabled, both leave the rules unchanged.
+  referenceFilter(config, kind, recordedNames)::
+    local enabled = configuredReferenceFilter(config, kind);
+    local matchers =
+      local labels = self.staticLabels(config, 'recordingRules').labels;
+      if !enabled then []
+      else if std.length(std.objectFields(labels)) == 0
+      then error 'filterRecordedReferences.%s requires additionalStaticLabels.recordingRules, which are empty' % kind
+      else ['%s=%s' % [name, std.manifestJsonMinified(labels[name])] for name in std.objectFields(labels)];
+    local names = { [name]: true for name in unique(recordedNames) };
+    // A rule is rewritten once, so composing the mixin with the Windows rules in either order is safe.
+    local apply(rule) =
+      if !enabled || std.length(matchers) == 0 || std.objectHasAll(rule, 'referencesFiltered') || !std.objectHas(rule, 'expr') then rule
+      else rule { expr: addMatchersToReferences(rule.expr, names, matchers), referencesFiltered:: true };
+    {
+      apply:: apply,
+      applyToGroups(groups):: [group { rules: [apply(rule) for rule in group.rules] } for group in groups],
     },
 
   humanizeSeconds(s)::
