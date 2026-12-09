@@ -36,12 +36,12 @@ local utils = import '../lib/utils.libsonnet';
       matchingContainerPodNamespaceCluster: grouping.by(['container', 'pod', 'namespace', $._config.clusterLabel], ['resource', 'unit']),
     },
 
-    // The static labels and the name suffix are applied to these groups only. They are added after the modules of the
+    // The static labels, the reference filter and the name suffix are applied to these groups only. They are added after the modules of the
     // mixin were labeled, so they are not reached by the overlay of rules.libsonnet.
     local static = utils.staticLabels($._config, 'recordingRules'),
     local suffix = utils.groupNameSuffix($._config, 'recordingRules'),
 
-    groups+: suffix.applyToGroups(static.applyToGroups([
+    local windowsGroups = [
       {
         name: 'windows.node.rules',
         rules: [
@@ -293,6 +293,15 @@ local utils = import '../lib/utils.libsonnet';
           },
         ],
       },
-    ])),
+    ],
+
+    // The Windows rules read only their own recorded series.
+    local references = utils.referenceFilter(
+      $._config,
+      'recordingRules',
+      [rule.record for group in windowsGroups for rule in group.rules if std.objectHas(rule, 'record')]
+    ),
+
+    groups+: suffix.applyToGroups(static.applyToGroups(references.applyToGroups(windowsGroups))),
   },
 }
